@@ -10,8 +10,9 @@ from werkzeug.utils import secure_filename
 import uuid
 import logging
 
-# Set up debug logging
-logging.basicConfig(level=logging.DEBUG)
+# Set up logging. Per-request DEBUG lines flood the Passenger log in production,
+# so the level is configurable and defaults to INFO.
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger(__name__)
 
 pymysql.install_as_MySQLdb()
@@ -1019,37 +1020,45 @@ def terms():
 # ======================
 
 _cart_table_initialized = False
+_cart_table_next_retry = 0.0
 
 def init_cart_table():
-    """Ensure session_id column exists in Cart table."""
-    global _cart_table_initialized
-    if _cart_table_initialized:
+    """Ensure the carts table exists and has a session_id column."""
+    global _cart_table_initialized, _cart_table_next_retry
+    if _cart_table_initialized or time.time() < _cart_table_next_retry:
         return
-        
+
     try:
         from sqlalchemy import inspect
         inspector = inspect(db.engine)
-        columns = [col['name'] for col in inspector.get_columns('carts')]
-        
-        if 'session_id' not in columns:
-            logger.info("Adding session_id column to carts table...")
-            db.session.execute(db.text('ALTER TABLE carts ADD COLUMN session_id VARCHAR(100)'))
-            db.session.commit()
-            logger.info("session_id column added successfully")
-        
+
+        if 'carts' not in inspector.get_table_names():
+            Cart.__table__.create(bind=db.engine, checkfirst=True)
+            logger.info("Created missing carts table")
+        else:
+            columns = [col['name'] for col in inspector.get_columns('carts')]
+            if 'session_id' not in columns:
+                logger.info("Adding session_id column to carts table...")
+                db.session.execute(db.text('ALTER TABLE carts ADD COLUMN session_id VARCHAR(100)'))
+                db.session.commit()
+                logger.info("session_id column added successfully")
+
         _cart_table_initialized = True
     except Exception as e:
+        # Back off so a missing/unreachable DB does not trigger a metadata
+        # query on every single request.
+        _cart_table_next_retry = time.time() + 60
         logger.warning(f"Could not initialize cart table: {e}")
         try:
             db.session.rollback()
-        except:
+        except Exception:
             pass
 
 def ensure_db_ready():
     """Call this on first request to initialize DB if needed."""
     try:
         init_cart_table()
-    except:
+    except Exception:
         pass
 
 # ======================
