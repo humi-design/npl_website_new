@@ -33,6 +33,13 @@ f"mysql+pymysql://{DB_USER}:{DB_PASS}@{DB_HOST}/{DB_NAME}"
 
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+    # Recycle before MySQL's wait_timeout and validate pooled connections so an
+    # idle server-side disconnect does not surface as "MySQL server has gone away".
+    "pool_pre_ping": True,
+    "pool_recycle": 280,
+}
+
 db = SQLAlchemy(app)
 app.secret_key = "supersecretkey"
 
@@ -2098,14 +2105,18 @@ def sitemap_dynamic():
 # ======================
 # Registered as an isolated blueprint. It owns its own tables and never
 # touches the existing CRM/customer/order models.
-from invoices import create_invoice_blueprint  # noqa: E402
-
-app.register_blueprint(
-    create_invoice_blueprint(
-        db,
-        crm_models={"customer": Quote, "product": Product},
+try:
+    from invoices import create_invoice_blueprint  # noqa: E402
+except ImportError:
+    # A missing invoices.py must not take down the whole site.
+    logger.exception("Invoice generator disabled: invoices.py is missing or unimportable")
+else:
+    app.register_blueprint(
+        create_invoice_blueprint(
+            db,
+            crm_models={"customer": Quote, "product": Product},
+        )
     )
-)
 
 
 if __name__ == "__main__":
